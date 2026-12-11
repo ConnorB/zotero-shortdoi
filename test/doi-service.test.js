@@ -77,8 +77,8 @@ test("buildDoiLookupUrl skips shortdoi.org when DOI is already a shortDOI", () =
 
 test("parseShortDoiResponse prefers ShortDOI then handle then null", () => {
   const { parseShortDoiResponse } = loadDoiService();
-  assert.equal(parseShortDoiResponse({ ShortDOI: "10/AbC" }), "10/abc");
-  assert.equal(parseShortDoiResponse({ handle: "10/DeF" }), "10/def");
+  assert.equal(parseShortDoiResponse({ ShortDOI: "10/AbC" }), "10/ABC");
+  assert.equal(parseShortDoiResponse({ handle: "10/DeF" }), "10/DEF");
   assert.equal(parseShortDoiResponse({}), null);
   assert.equal(parseShortDoiResponse(null), null);
   assert.equal(parseShortDoiResponse({ ShortDOI: 42 }), null);
@@ -101,20 +101,20 @@ test("parseLongDoiResponse pulls values['1'] for shortDOI lookups", () => {
   const response = {
     responseCode: 1,
     handle: "10/abc",
-    values: { 1: { data: { value: "10.1000/XYZ" } } },
+    values: { 1: { data: { value: "10.1000/XyZ" } } },
   };
   assert.deepEqual(parseLongDoiResponse(response, true), {
     ok: true,
-    doi: "10.1000/xyz",
+    doi: "10.1000/XYZ",
   });
 });
 
 test("parseLongDoiResponse falls back to handle for non-shortDOI lookups", () => {
   const { parseLongDoiResponse } = loadDoiService();
-  const response = { responseCode: 1, handle: "10.1000/XYZ" };
+  const response = { responseCode: 1, handle: "10.1000/XyZ" };
   assert.deepEqual(parseLongDoiResponse(response, false), {
     ok: true,
-    doi: "10.1000/xyz",
+    doi: "10.1000/XYZ",
   });
 });
 
@@ -123,12 +123,12 @@ test("parseCheckDoiResponse classifies invalid/unchanged/updated", () => {
   assert.deepEqual(parseCheckDoiResponse({ responseCode: 200 }, "10.1/x"), {
     kind: "invalid",
   });
-  assert.deepEqual(parseCheckDoiResponse({ handle: "10.1/x" }, "10.1/x"), {
+  assert.deepEqual(parseCheckDoiResponse({ handle: "10.1/x" }, "10.1/X"), {
     kind: "unchanged",
   });
-  assert.deepEqual(parseCheckDoiResponse({ handle: "10.1/Y" }, "10.1/x"), {
+  assert.deepEqual(parseCheckDoiResponse({ handle: "10.1/x" }, "10.1/x"), {
     kind: "updated",
-    doi: "10.1/y",
+    doi: "10.1/X",
   });
 });
 
@@ -156,7 +156,7 @@ test("parseCrossrefResponse handles resolved/unresolved/multiresolved/unknown", 
 
   assert.deepEqual(parseCrossrefResponse(make("resolved", "10.1/x")), {
     status: "resolved",
-    doi: "10.1/x",
+    doi: "10.1/X",
   });
   assert.deepEqual(parseCrossrefResponse(make("resolved")), { status: "unknown" });
   assert.deepEqual(parseCrossrefResponse(make("unresolved")), {
@@ -177,4 +177,25 @@ test("buildCrossrefUrl includes multihit", () => {
   const { buildCrossrefUrl } = loadDoiService();
   const url = buildCrossrefUrl("ctx=1");
   assert.match(url, /^https:\/\/www\.crossref\.org\/openurl\?pid=.*ctx=1&multihit=true$/);
+});
+
+test("tries encoded brackets before literal brackets and saves literal brackets", () => {
+  const service = loadDoiService((doi) => doi);
+  const examples = [
+    ["10.1002/(SICI)1097-4571(199401)45:1%3c12::AID-ASI2%3E3.0.CO;2-L",
+     "10.1002/(SICI)1097-4571(199401)45:1<12::AID-ASI2>3.0.CO;2-L"],
+    ["10.1641/0006-3568(2004)054%5B0205:LOTETE%5d2.0.CO;2",
+     "10.1641/0006-3568(2004)054[0205:LOTETE]2.0.CO;2"],
+  ];
+  for (const [encoded, literal] of examples) {
+    const response = { responseCode: 1, handle: encoded };
+    assert.equal(service.buildDoiLookupUrl(encoded, "check").url,
+      service.API_URLS.DOI_API + encodeURIComponent(encoded));
+    assert.equal(service.buildDoiLookupUrl(encoded, "check", true).url,
+      service.API_URLS.DOI_API + encodeURIComponent(literal));
+    assert.deepEqual(service.parseCheckDoiResponse(response, encoded),
+      { kind: "updated", doi: literal });
+    assert.deepEqual(service.parseCheckDoiResponse(response, literal), { kind: "unchanged" });
+    assert.deepEqual(service.parseLongDoiResponse(response, false), { ok: true, doi: literal });
+  }
 });

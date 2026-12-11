@@ -33,6 +33,14 @@ const SUPPORTED_ITEM_TYPES = Object.freeze([
   "newspaperArticle",
 ]);
 
+function decodeDoiBrackets(doi) {
+  return doi.replace(/%(?:3[ce]|5[bd])/gi, (escape) => decodeURIComponent(escape));
+}
+
+function normalizeStoredDoi(doi) {
+  return decodeDoiBrackets(doi).toUpperCase();
+}
+
 /**
  * @param {string} doi
  * @returns {boolean} true if the DOI is in shortDOI form (`10/xxxx`).
@@ -46,21 +54,38 @@ function isShortDoi(doi) {
  *
  * @param {string} rawDoi  Raw DOI from the item, may include prefixes/whitespace.
  * @param {"short"|"long"|"check"} operation
+ * @param {boolean} retryDecoded  Try a single decoded form of a bare DOI.
  * @returns {{kind: "lookup", url: string} | {kind: "invalid"}}
  *   `invalid` means the field has content but it isn't a valid DOI.
- *   Returns `null` if the field is empty (caller should fall back to CrossRef).
+ *   Returns null for empty input or when there is no decoded candidate.
  */
-function buildDoiLookupUrl(rawDoi, operation) {
+function buildDoiLookupUrl(rawDoi, operation, retryDecoded = false) {
   if (!rawDoi) return null;
   if (typeof rawDoi !== "string") return { kind: "invalid" };
 
-  const cleaned = Zotero.Utilities.cleanDOI(rawDoi);
+  const trimmed = rawDoi.trim();
+  const bare = /^10(?:\.\d{4,})?\/\S+$/.test(trimmed);
+  // Zotero can decode escapes during cleanup. Preserve bare encoded input
+  // for the first lookup, even when it looks like an encoded bracket.
+  let cleaned;
+  if (retryDecoded) {
+    if (!bare || !trimmed.includes("%")) return null;
+    try {
+      cleaned = decodeURIComponent(trimmed);
+    } catch {
+      return null;
+    }
+    if (cleaned === trimmed) return null;
+  } else {
+    cleaned = bare ? trimmed : Zotero.Utilities.cleanDOI(rawDoi);
+  }
   if (!cleaned) return { kind: "invalid" };
 
+  const encodedDoi = encodeURIComponent(cleaned);
   const url =
     operation === "short" && !isShortDoi(cleaned)
-      ? `${API_URLS.SHORT_DOI}${encodeURIComponent(cleaned)}?format=json`
-      : `${API_URLS.DOI_API}${encodeURIComponent(cleaned)}`;
+      ? `${API_URLS.SHORT_DOI}${encodedDoi}?format=json`
+      : `${API_URLS.DOI_API}${encodedDoi}`;
 
   return { kind: "lookup", url };
 }
@@ -93,7 +118,7 @@ function buildCrossrefLinkUrl(contextObject) {
  */
 function parseShortDoiResponse(response) {
   const value = response?.ShortDOI ?? response?.handle;
-  return typeof value === "string" && value ? value.toLowerCase() : null;
+  return typeof value === "string" && value ? normalizeStoredDoi(value) : null;
 }
 
 /**
@@ -110,13 +135,13 @@ function parseLongDoiResponse(response, fromShortDoi) {
 
   const longDoi =
     fromShortDoi && typeof response.values?.["1"]?.data?.value === "string"
-      ? response.values["1"].data.value.toLowerCase()
+      ? response.values["1"].data.value
       : typeof response.handle === "string"
-        ? response.handle.toLowerCase()
+        ? response.handle
         : "";
 
   return longDoi
-    ? { ok: true, doi: longDoi }
+    ? { ok: true, doi: normalizeStoredDoi(longDoi) }
     : { ok: false, reason: "missing" };
 }
 
@@ -132,8 +157,9 @@ function parseCheckDoiResponse(response, existingDoi) {
   if (typeof response?.handle !== "string" || !response.handle) {
     return { kind: "invalid" };
   }
-  if (response.handle === existingDoi) return { kind: "unchanged" };
-  return { kind: "updated", doi: response.handle.toLowerCase() };
+  const doi = normalizeStoredDoi(response.handle);
+  if (doi === existingDoi) return { kind: "unchanged" };
+  return { kind: "updated", doi };
 }
 
 /**
@@ -154,7 +180,7 @@ function parseCrossrefResponse(responseXml) {
 
   if (status === "resolved") {
     const doi = query.getElementsByTagName("doi")[0]?.childNodes[0]?.nodeValue;
-    return doi ? { status: "resolved", doi } : { status: "unknown" };
+    return doi ? { status: "resolved", doi: normalizeStoredDoi(doi) } : { status: "unknown" };
   }
 
   if (status === "unresolved" || status === "multiresolved") {

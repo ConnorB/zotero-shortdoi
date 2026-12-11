@@ -253,9 +253,13 @@ async function processItem(item, operation, prefs, requestCache, saver) {
     return "skipped";
   }
 
-  const result = await requestCache.fetchDoiHandle(target.url);
+  let result = await requestCache.fetchDoiHandle(target.url);
+  if (resolverRejectedDoi(result)) {
+    const retry = DoiService.buildDoiLookupUrl(existingDoi, operation, true);
+    if (retry) result = await requestCache.fetchDoiHandle(retry.url);
+  }
 
-  if (result.status === "invalid") {
+  if (resolverRejectedDoi(result)) {
     await markInvalid(item, prefs, saver);
     return "invalid";
   }
@@ -266,6 +270,12 @@ async function processItem(item, operation, prefs, requestCache, saver) {
   }
 
   return applyDoiResponse(result.response, item, existingDoi, operation, prefs, saver);
+}
+
+function resolverRejectedDoi(result) {
+  // The Handle API can report a missing handle (100) in an HTTP 200 response.
+  return result.status === "invalid" ||
+    (result.status === "ok" && result.response?.responseCode === 100);
 }
 
 async function applyDoiResponse(response, item, existingDoi, operation, prefs, saver) {

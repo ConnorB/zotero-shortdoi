@@ -35,7 +35,7 @@ function makeItem(id, doi = "10.1000/example") {
   };
 }
 
-function loadUpdater({ fetchDoiHandle, fetchCrossref = async () => ({ status: "invalid" }) }) {
+function loadUpdater({ realService = false, fetchDoiHandle, fetchCrossref = async () => ({ status: "invalid" }) }) {
   const windows = [];
   const attachments = new Map();
   let nextAttachmentID = 1;
@@ -73,6 +73,7 @@ function loadUpdater({ fetchDoiHandle, fetchCrossref = async () => ({ status: "i
       parseCrossrefResponse: (response) => response,
     },
     Zotero: {
+      Utilities: { cleanDOI: (doi) => doi },
       hiDPI: false,
       debug: () => {},
       Prefs: { get: () => "" },
@@ -98,6 +99,9 @@ function loadUpdater({ fetchDoiHandle, fetchCrossref = async () => ({ status: "i
     items: new Map(),
   };
   vm.createContext(sandbox);
+  if (realService) {
+    vm.runInContext(readFileSync(join(HERE, "../addon/lib/doi-service.js"), "utf8"), sandbox);
+  }
   vm.runInContext(SOURCE, sandbox);
   return {
     updater: sandbox.DoiUpdater,
@@ -206,4 +210,65 @@ test("commits all changed items in one transaction after lookup work completes",
   assert.equal(fixture.transactionCount, 1);
   assert.equal(first.saveCount, 1);
   assert.equal(second.saveCount, 1);
+});
+
+async function runLookup(stored, results, operation = "check") {
+  const calls = [];
+  const fixture = loadUpdater({
+    realService: true,
+    fetchDoiHandle: async (url) => {
+      calls.push(url);
+      return results[calls.length - 1];
+    },
+  });
+  const item = makeItem(1, stored);
+  await fixture.updater.updateItems([item], operation, "resource://plugin/");
+  return { item, calls };
+}
+
+const handleUrl = (doi) => "https://doi.org/api/handles/" + encodeURIComponent(doi);
+const resolved = (handle) => ({ status: "ok", response: { responseCode: 1, handle } });
+
+for (const character of ["#", "?", "%"]) {
+  const literal = "10.1000/abc" + character;
+  const escaped = "10.1000/abc" + encodeURIComponent(character);
+
+  test(`saves a resolved literal or escaped ${character} without retrying`, async () => {
+    for (const doi of [literal, escaped]) {
+      const { item, calls } = await runLookup(doi, [resolved(doi)]);
+      assert.deepEqual(calls, [handleUrl(doi)]);
+      assert.equal(item.getField("DOI"), doi.toUpperCase());
+      assert.equal(item.saveCount, 1);
+    }
+  });
+
+  test(`retries encoded ${character} after rejection and saves the resolved DOI`, async () => {
+    for (const rejection of [{ status: "invalid" }, { status: "ok", response: { responseCode: 100 } }]) {
+      const { item, calls } = await runLookup(escaped, [rejection, resolved(literal)], "long");
+      assert.deepEqual(calls, [handleUrl(escaped), handleUrl(literal)]);
+      assert.equal(item.getField("DOI"), literal.toUpperCase());
+      assert.equal(item.saveCount, 1);
+    }
+  });
+}
+
+test("stops after one decoded attempt and leaves rejected DOIs intact", async () => {
+  const doi = "10.1000/abc%2523";
+  const invalid = { status: "invalid" };
+  const { item, calls } = await runLookup(doi, [invalid, invalid]);
+  assert.deepEqual(calls, [handleUrl(doi), handleUrl("10.1000/abc%23")]);
+  assert.equal(item.getField("DOI"), doi);
+});
+
+test("skips decoded lookup on network errors, malformed replies, or malformed escapes", async () => {
+  for (const [suffix, result] of [
+    ["%23", { status: "error", error: new Error("offline") }],
+    ["%23", { status: "ok", response: {} }],
+    ["%xx", { status: "invalid" }],
+  ]) {
+    const doi = "10.1000/abc" + suffix;
+    const { item, calls } = await runLookup(doi, [result]);
+    assert.deepEqual(calls, [handleUrl(doi)]);
+    assert.equal(item.getField("DOI"), doi);
+  }
 });
